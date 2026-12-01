@@ -25,3 +25,8 @@ The included pipeline can accept JSON from a file or stdin. For this starter, co
 `$env:OZENTIME_OUTPUT_DIR='./data'; node pipeline.js feedback.json`
 
 The dashboard reads JSON files in `data/`. Each record should include an `id`, `createdAt`, `subject`, `feedback`, `customer`, `email`, `category`, `status`, `reply`, and `publicDisplay` fields.
+
+
+## Important deployment note (fix for HTML/JSON error)
+
+Serve `index.html` from the same Node.js/Express server as `server.js` (the included server serves the `public` folder). Do **not** deploy the dashboard alone on GitHub Pages: Pages is static and cannot run these API routes. If you see `Unexpected token < ... is not valid JSON`, the frontend has received an HTML page instead of the backend JSON response, commonly because the backend is not running or the page is hosted separately. The updated frontend now displays a readable diagnostic instead of the JSON parsing exception.
