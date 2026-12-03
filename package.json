@@ -1,1 +1,18 @@
-{"name":"ozentime-command-center-security","version":"1.0.0","private":true,"description":"Ozentime command center with email OTP and second-password gate","scripts":{"start":"node server.js","ingest":"node pipeline.js"},"dependencies":{"dotenv":"^16.4.7","express":"^4.21.2","nodemailer":"^6.9.16"}}
+{
+  "name": "ozentime-command-center-security",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Ozentime command center frontend and Express API with email OTP authentication",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "ingest": "node pipeline.js"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "nodemailer": "^6.9.16"
+  }
+}
