@@ -2,11 +2,15 @@ services:
   - type: web
     name: ozentime-api
     runtime: node
-    plan: free
+    plan: starter
     branch: fix/backend-custom-domain-deployment
     buildCommand: npm install
     startCommand: npm start
-    healthCheckPath: /health
+    healthCheckPath: /api/health
+    disk:
+      name: ozentime-data
+      mountPath: /var/data
+      sizeGB: 1
     envVars:
       - key: ALLOWED_EMAIL
         value: ozentimeozen@gmail.com
@@ -24,3 +28,5 @@ services:
         sync: false
       - key: MAIL_FROM
         sync: false
+      - key: OZENTIME_DATA_DIR
+        value: /var/data

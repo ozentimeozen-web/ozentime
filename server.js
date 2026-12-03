@@ -13,12 +13,36 @@ const ALLOWED_ORIGIN = 'https://ozentimeozen-web.github.io';
 const ALLOWED_EMAIL = (process.env.ALLOWED_EMAIL || 'ozentimeozen@gmail.com').trim().toLowerCase();
 const SECOND_PASSWORD = process.env.SECOND_PASSWORD;
 const DATA_DIR = process.env.OZENTIME_DATA_DIR || path.join(__dirname, 'data');
+const AUTH_FILE = path.join(DATA_DIR, 'auth-state.json');
 const OTP_TTL = 5 * 60 * 1000;
-const sessions = new Map();
-const otps = new Map();
+
+// Feedback records and authentication state must live on persistent storage in production.
+fs.mkdirSync(DATA_DIR, { recursive: true });
+let savedAuth = { sessions: {}, otps: {} };
+if (fs.existsSync(AUTH_FILE)) {
+  try {
+    savedAuth = JSON.parse(fs.readFileSync(AUTH_FILE, 'utf8'));
+    if (!savedAuth || typeof savedAuth !== 'object' || typeof savedAuth.sessions !== 'object' || typeof savedAuth.otps !== 'object') {
+      throw new Error('Invalid auth-state file structure.');
+    }
+  } catch (error) {
+    console.error(`Unable to load ${AUTH_FILE}:`, error.message);
+    process.exit(1);
+  }
+}
+const sessions = new Map(Object.entries(savedAuth.sessions));
+const otps = new Map(Object.entries(savedAuth.otps));
+for (const [key, value] of sessions) if (!value || value.expires < Date.now()) sessions.delete(key);
+for (const [key, value] of otps) if (!value || value.expires < Date.now()) otps.delete(key);
+function persistAuthState() {
+  const temporary = `${AUTH_FILE}.${process.pid}.tmp`;
+  fs.writeFileSync(temporary, JSON.stringify({ sessions: Object.fromEntries(sessions), otps: Object.fromEntries(otps) }), { mode: 0o600 });
+  fs.renameSync(temporary, AUTH_FILE);
+}
+persistAuthState();
 
 // GitHub Pages is the only browser origin allowed to call this API. Requests without
-// Origin (for example Render health checks) remain usable; other browser origins fail.
+// Origin (for example health checks) remain usable; other browser origins fail.
 app.use((req, res, next) => {
   const origin = req.get('Origin');
   res.vary('Origin');
@@ -38,21 +62,24 @@ app.use(express.json({ limit: '30kb' }));
 
 function records() {
   fs.mkdirSync(DATA_DIR, { recursive: true });
-  return fs.readdirSync(DATA_DIR).filter(file => file.endsWith('.json')).map(file => {
+  return fs.readdirSync(DATA_DIR).filter(file => file.endsWith('.json') && file !== 'auth-state.json').map(file => {
     try { return JSON.parse(fs.readFileSync(path.join(DATA_DIR, file), 'utf8')); }
     catch { return null; }
   }).filter(Boolean);
 }
 function saveRecord(record) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
-  fs.writeFileSync(path.join(DATA_DIR, record.id + '.json'), JSON.stringify(record, null, 2), { mode: 0o600 });
+  const filename = path.join(DATA_DIR, record.id + '.json');
+  const temporary = `${filename}.${process.pid}.tmp`;
+  fs.writeFileSync(temporary, JSON.stringify(record, null, 2), { mode: 0o600 });
+  fs.renameSync(temporary, filename);
 }
 function auth(req, res, next) {
   const value = req.get('Authorization') || '';
   const sessionToken = value.replace(/^Bearer\s+/i, '');
   const session = sessions.get(sessionToken);
   if (!session || session.expires < Date.now()) {
-    sessions.delete(sessionToken);
+    if (sessions.delete(sessionToken)) persistAuthState();
     return res.status(401).json({ error: 'Session expired. Please sign in again.' });
   }
   next();
@@ -68,7 +95,7 @@ function transporter() {
   });
 }
 
-app.get('/health', (req, res) => res.status(200).json({ ok: true, service: 'ozentime-api' }));
+app.get('/api/health', (req, res) => res.status(200).json({ ok: true, service: 'ozentime-api' }));
 
 app.post('/api/request-otp', async (req, res) => {
   try {
@@ -76,6 +103,7 @@ app.post('/api/request-otp', async (req, res) => {
     if (email !== ALLOWED_EMAIL) return res.status(403).json({ error: 'Email not approved.' });
     const code = String(crypto.randomInt(100000, 1000000));
     otps.set(email, { hash: crypto.createHash('sha256').update(code).digest('hex'), expires: Date.now() + OTP_TTL, tries: 0 });
+    persistAuthState();
     await transporter().sendMail({
       from: process.env.MAIL_FROM || process.env.SMTP_USER,
       to: email,
@@ -97,12 +125,14 @@ app.post('/api/verify-otp', (req, res) => {
     return res.status(400).json({ error: 'Code expired or unavailable.' });
   }
   otp.tries++;
+  persistAuthState();
   const supplied = crypto.createHash('sha256').update(code).digest();
   const expected = Buffer.from(otp.hash, 'hex');
   if (!crypto.timingSafeEqual(supplied, expected)) return res.status(400).json({ error: 'Incorrect verification code.' });
   otps.delete(email);
   const proof = crypto.randomBytes(24).toString('hex');
   otps.set('proof:' + proof, { email, expires: Date.now() + OTP_TTL });
+  persistAuthState();
   return res.json({ ok: true, proof });
 });
 
@@ -112,14 +142,18 @@ app.post('/api/verify-password', (req, res) => {
   const pending = otps.get('proof:' + proof);
   if (!pending || pending.expires < Date.now()) return res.status(400).json({ error: 'Verification session expired.' });
   otps.delete('proof:' + proof);
-  if (!SECOND_PASSWORD || password !== SECOND_PASSWORD) return res.status(401).json({ error: 'Incorrect second password.' });
+  if (!SECOND_PASSWORD || password !== SECOND_PASSWORD) {
+    persistAuthState();
+    return res.status(401).json({ error: 'Incorrect second password.' });
+  }
   const sessionToken = crypto.randomBytes(32).toString('hex');
   sessions.set(sessionToken, { email: pending.email, expires: Date.now() + 8 * 60 * 60 * 1000 });
+  persistAuthState();
   return res.json({ ok: true, token: sessionToken });
 });
 
 app.get('/api/feedback', auth, (req, res) => {
-  res.json(records().sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)));
+  return res.json(records().sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)));
 });
 
 app.patch('/api/feedback/:id', auth, (req, res) => {
